@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>SKU Scanner App (PDA Optimized)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+  <style>
+    body { font-size: 0.9rem; }
+    .scrollable-table {
+      max-height: 350px;
+      overflow-y: auto;
+    }
+    .table-input {
+      width: 70px !important;
+      display: inline-block;
+    }
+    .card { border-radius: 10px; }
+  </style>
+</head>
+<body class="bg-light">
+
+<div id="login-screen" class="container py-5">
+  <h3 class="text-center mb-3">🔐 Enter Your Details</h3>
+  <div class="card p-4 shadow-sm">
+    <div class="mb-3">
+      <label for="username" class="form-label">Name</label>
+      <input type="text" id="username" class="form-control" placeholder="Enter your name">
+    </div>
+    <div class="mb-3">
+      <label for="location" class="form-label">Location</label>
+      <input type="text" id="location" class="form-control" placeholder="Enter location">
+    </div>
+    <button class="btn btn-primary w-100" onclick="submitLogin()">Start Scanning 开始扫描</button>
+  </div>
+</div>
+
+<div id="main-app" class="d-none">
+  <div class="container-fluid py-3">
+    <h4 class="text-center mb-3">📦 SKU Scanner (PDA Mode)</h4>
+
+    <div id="form-section">
+      <div class="card p-3 shadow-sm">
+        <div class="mb-2">
+          <label for="skuName" class="form-label fw-bold">SKU</label>
+          <input type="text" id="skuName" class="form-control form-control-lg" placeholder="Scan SKU here" autofocus>
+        </div>
+        <div class="mb-2">
+          <label for="quantity" class="form-label fw-bold">Quantity</label>
+          <input type="number" id="quantity" class="form-control form-control-lg" min="1">
+        </div>
+        <button class="btn btn-primary w-100 mb-2" onclick="addEntry()">Add to List 添加到列表</button>
+        <button class="btn btn-outline-secondary btn-sm w-100" onclick="rescan()">🔁 Clear SKU Field</button>
+      </div>
+    </div>
+
+    <div class="mt-4">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h5 class="mb-0">Scanned Entries</h5>
+        <span class="badge bg-primary" id="entryCount">0 items</span>
+      </div>
+      <div class="scrollable-table border rounded bg-white">
+        <table class="table table-sm table-striped mb-0">
+          <thead class="table-dark sticky-top">
+            <tr>
+              <th>SKU</th>
+              <th>Qty</th>
+              <th class="text-center">Action</th>
+            </tr>
+          </thead>
+          <tbody id="entryTable"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="mt-3">
+      <button class="btn btn-success w-100 mb-2" onclick="exportToExcel()">⬇️ Export to Excel 数据导出</button>
+      <button class="btn btn-danger w-100 btn-sm" onclick="clearEntries()">🗑️ Clear All Entries 清空所有记录</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  let lastScannedSKU = '';
+  let entries = [];
+  let userName = '';
+  let userLocation = '';
+
+  function submitLogin() {
+    const name = document.getElementById("username").value.trim();
+    const location = document.getElementById("location").value.trim();
+
+    if (!name || !location) {
+      alert("Please enter both name and location.");
+      return;
+    }
+
+    userName = name;
+    userLocation = location;
+
+    // Load saved entries
+    const saved = localStorage.getItem("sku_entries");
+    if (saved) {
+      entries = JSON.parse(saved);
+      updateTable();
+    }
+
+    document.getElementById("login-screen").classList.add("d-none");
+    document.getElementById("main-app").classList.remove("d-none");
+    
+    setupKeyboardScanner(); 
+  }
+
+  function setupKeyboardScanner() {
+    document.getElementById('skuName').focus();
+
+    document.addEventListener('keyup', (e) => {
+      const activeEl = document.activeElement;
+
+      if (e.keyCode === 13 && activeEl) {
+        e.preventDefault();
+
+        if (activeEl.id === 'skuName') {
+          const sku = activeEl.value.trim();
+          if (sku) {
+            lastScannedSKU = sku;
+            document.getElementById('quantity').focus();
+          }
+        } else if (activeEl.id === 'quantity') {
+          addEntry();
+        }
+      }
+    });
+  }
+
+  function addEntry() {
+    const qtyInput = document.getElementById('quantity');
+    const skuInput = document.getElementById('skuName');
+    const sku = lastScannedSKU || skuInput.value.trim();
+    const qty = parseInt(qtyInput.value);
+
+    if (!sku) {
+        alert("Please scan an SKU first.");
+        skuInput.focus();
+        return;
+    }
+    
+    if (!qty || qty <= 0) {
+      alert("Enter a valid quantity.");
+      qtyInput.focus();
+      return;
+    }
+
+    const today = new Date().toISOString().split('T')[0];
+
+    // Push new entry to the top of the array
+    entries.unshift({ 
+      name: userName, 
+      location: userLocation, 
+      sku: sku, 
+      quantity: qty, 
+      date: today 
+    });
+
+    saveEntries();
+    updateTable();
+    
+    // Reset fields
+    skuInput.value = '';
+    qtyInput.value = '';
+    lastScannedSKU = '';
+    skuInput.focus();
+  }
+
+  function updateTable() {
+    const tableBody = document.getElementById("entryTable");
+    const countLabel = document.getElementById("entryCount");
+    tableBody.innerHTML = '';
+    
+    entries.forEach((item, index) => {
+      const row = `<tr>
+        <td class="align-middle">${item.sku}</td>
+        <td class="align-middle">
+          <input type="number" 
+                 class="form-control form-control-sm table-input" 
+                 value="${item.quantity}" 
+                 onchange="updateQuantity(${index}, this.value)"
+                 min="1">
+        </td>
+        <td class="text-center align-middle">
+          <button class="btn btn-outline-danger btn-sm" onclick="deleteEntry(${index})">✕</button>
+        </td>
+      </tr>`;
+      tableBody.insertAdjacentHTML("beforeend", row);
+    });
+
+    countLabel.innerText = `${entries.length} items`;
+  }
+
+  function updateQuantity(index, newQty) {
+    const qty = parseInt(newQty);
+    if (qty > 0) {
+      entries[index].quantity = qty;
+      saveEntries();
+    } else {
+      alert("Quantity must be at least 1");
+      updateTable();
+    }
+  }
+
+  function deleteEntry(index) {
+    if(confirm("Delete this scan?")) {
+      entries.splice(index, 1);
+      saveEntries();
+      updateTable();
+    }
+  }
+
+  function rescan() {
+    document.getElementById('skuName').value = '';
+    document.getElementById('quantity').value = '';
+    lastScannedSKU = '';
+    document.getElementById('skuName').focus();
+  }
+
+  function saveEntries() {
+    localStorage.setItem("sku_entries", JSON.stringify(entries));
+  }
+
+  function clearEntries() {
+    if (confirm("Are you sure you want to clear all entries?") && 
+        confirm("⚠️ Irreversible. Confirm again?")) {
+      entries = [];
+      saveEntries();
+      updateTable();
+    }
+  }
+
+  function exportToExcel() {
+    if (entries.length === 0) {
+      alert("No entries to export.");
+      return;
+    }
+
+    const exportData = entries.map(item => ({
+      Scanner: item.name,
+      Location: item.location,
+      SKU: item.sku,
+      Quantity: item.quantity,
+      Date: item.date
+    }));
+
+    const worksheet = XLSX.utils.json_to_sheet(exportData);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Inventory");
+
+    const today = new Date().toISOString().split('T')[0];
+    XLSX.writeFile(workbook, `${userName}_${userLocation}_${today}.xlsx`);
+  }
+</script>
+
+</body>
+</html>
